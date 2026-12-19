@@ -1,10 +1,30 @@
+import asyncio
 import os
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telethon import TelegramClient
+from telethon.sessions import StringSession
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("مرحباً، البوت يعمل")
+API_ID = int(os.environ["TG_API_ID"])
+API_HASH = os.environ["TG_API_HASH"]
+SESSION_STRING = os.environ["TG_SESSION"]
 
-app = Application.builder().token(os.environ["BOT_TOKEN"]).build()
-app.add_handler(CommandHandler("start", start))
-app.run_polling()
+# المعرّفات أو أسماء المستخدمين للمجموعات والأشخاص
+TARGETS = ["@username_or_group"]
+MESSAGE = "رسالة تلقائية"
+INTERVAL_SECONDS = 3600  # كل ساعة
+
+async def main():
+    client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
+    await client.start()
+    print("Userbot started successfully.")
+
+    while True:
+        for target in TARGETS:
+            try:
+                await client.send_message(target, MESSAGE)
+                print(f"Sent to {target}")
+                await asyncio.sleep(5)
+            except Exception as e:
+                print(f"Error sending to {target}: {e}")
+        await asyncio.sleep(INTERVAL_SECONDS)
+
+asyncio.run(main())
