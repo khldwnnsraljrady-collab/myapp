@@ -2,8 +2,16 @@
 # from datetime import datetime
 # import json
 # import os
-# from telegram import Update
-# from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+# from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+# from telegram.ext import (
+#     Application,
+#     CallbackQueryHandler,
+#     CommandHandler,
+#     ContextTypes,
+#     MessageHandler,
+#     filters,
+# )
 # from telethon import TelegramClient
 # from telethon.errors import (
 #     FloodWaitError,
@@ -13,6 +21,7 @@
 #     SessionPasswordNeededError,
 # )
 # from telethon.sessions import StringSession
+# from telethon.tl.types import Channel, Chat, User
 
 # API_ID = int(os.environ["TG_API_ID"])
 # API_HASH = os.environ["TG_API_HASH"]
@@ -22,44 +31,120 @@
 # TASKS_FILE = "user_tasks.json"
 # TIME_FMT = "%Y-%m-%d %H:%M"
 
-# pending_auth = {}
-# pending_tasks = {}
+# pending_auth = {}   # {uid: {...}}
+# pending_tasks = {}  # {uid: {"step": ..., "draft": {...}, "dialogs": [...]}}
+# worker_clients = {} # {uid: TelegramClient}
 
-# def load_json(path: str) -> dict:
+
+# def load_json(path):
 #     if os.path.exists(path):
 #         with open(path, "r", encoding="utf-8") as f:
 #             return json.load(f)
 #     return {}
 
-# def save_json(path: str, data: dict) -> None:
+
+# def save_json(path, data):
 #     with open(path, "w", encoding="utf-8") as f:
 #         json.dump(data, f, ensure_ascii=False, indent=2)
 
-# def parse_targets(raw: str) -> list:
-#     parts = [p.strip() for p in raw.replace("،", ",").split(",")]
-#     targets = []
-#     for p in parts:
-#         if not p:
-#             continue
-#         targets.append(int(p) if p.lstrip("-").isdigit() else p)
-#     return targets
 
-# def parse_interval(raw: str) -> int:
-#     s = raw.strip().lower()
-#     if s.endswith("s"):
-#         return max(10, int(s[:-1]))
-#     if s.endswith("m"):
-#         return max(10, int(s[:-1]) * 60)
-#     if s.endswith("h"):
-#         return max(10, int(s[:-1]) * 3600)
-#     return max(10, int(s) * 60)
+# def main_menu_kb():
+#     return InlineKeyboardMarkup([
+#         [InlineKeyboardButton("➕ مهمة جديدة", callback_data="menu_newtask")],
+#         [
+#             InlineKeyboardButton("📋 مهامي", callback_data="menu_tasks"),
+#             InlineKeyboardButton("🚪 خروج", callback_data="menu_logout"),
+#         ],
+#     ])
+
+
+# def targets_kb(dialogs, selected, page=0, per_page=8):
+#     rows = []
+#     start = page * per_page
+#     chunk = dialogs[start:start + per_page]
+#     for i, d in enumerate(chunk):
+#         idx = start + i
+#         mark = "✅" if idx in selected else "⬜"
+#         rows.append([
+#             InlineKeyboardButton(
+#                 f"{mark} {d['icon']} {d['title'][:40]}",
+#                 callback_data=f"tg_toggle_{idx}",
+#             )
+#         ])
+#     nav = []
+#     if page > 0:
+#         nav.append(InlineKeyboardButton("⬅️", callback_data=f"tg_page_{page - 1}"))
+#     if start + per_page < len(dialogs):
+#         nav.append(InlineKeyboardButton("➡️", callback_data=f"tg_page_{page + 1}"))
+#     if nav:
+#         rows.append(nav)
+#     rows.append([
+#         InlineKeyboardButton(f"✅ تم ({len(selected)})", callback_data="tg_done"),
+#         InlineKeyboardButton("❌ إلغاء", callback_data="menu_main"),
+#     ])
+#     return InlineKeyboardMarkup(rows)
+
+
+# def interval_kb():
+#     return InlineKeyboardMarkup([
+#         [
+#             InlineKeyboardButton("10 ثوانٍ", callback_data="iv_10s"),
+#             InlineKeyboardButton("30 ثانية", callback_data="iv_30s"),
+#         ],
+#         [
+#             InlineKeyboardButton("1 دقيقة", callback_data="iv_1m"),
+#             InlineKeyboardButton("5 دقائق", callback_data="iv_5m"),
+#         ],
+#         [
+#             InlineKeyboardButton("15 دقيقة", callback_data="iv_15m"),
+#             InlineKeyboardButton("30 دقيقة", callback_data="iv_30m"),
+#         ],
+#         [
+#             InlineKeyboardButton("1 ساعة", callback_data="iv_1h"),
+#             InlineKeyboardButton("✏️ مخصص", callback_data="iv_custom"),
+#         ],
+#         [InlineKeyboardButton("❌ إلغاء", callback_data="menu_main")],
+#     ])
+
+
+# def when_kb(prefix):
+#     first_label = "▶️ الآن" if prefix == "start" else "♾️ مفتوح"
+#     return InlineKeyboardMarkup([
+#         [
+#             InlineKeyboardButton(first_label, callback_data=f"{prefix}_now"),
+#             InlineKeyboardButton("✏️ تاريخ مخصص", callback_data=f"{prefix}_custom"),
+#         ],
+#         [InlineKeyboardButton("❌ إلغاء", callback_data="menu_main")],
+#     ])
+
+
+# def confirm_kb():
+#     return InlineKeyboardMarkup([
+#         [
+#             InlineKeyboardButton("✅ حفظ وتفعيل", callback_data="task_save"),
+#             InlineKeyboardButton("❌ إلغاء", callback_data="menu_main"),
+#         ],
+#     ])
+
+
+# def task_actions_kb(idx, active):
+#     toggle = "⏸ إيقاف" if active else "▶️ تشغيل"
+#     return InlineKeyboardMarkup([
+#         [
+#             InlineKeyboardButton(toggle, callback_data=f"task_toggle_{idx}"),
+#             InlineKeyboardButton("🗑 حذف", callback_data=f"task_del_{idx}"),
+#         ],
+#         [InlineKeyboardButton("🔙 رجوع", callback_data="menu_tasks")],
+#     ])
+
 
 # async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 #     uid = str(update.effective_user.id)
 #     sessions = load_json(SESSIONS_FILE)
 #     if uid in sessions:
 #         await update.message.reply_text(
-#             "حسابك مسجل وجاهز.\nالأوامر: /newtask ، /tasks ، /stop_task ، /logout"
+#             "✅ حسابك مسجل.\nاختر من القائمة:",
+#             reply_markup=main_menu_kb(),
 #         )
 #         return
 
@@ -67,214 +152,435 @@
 #     await client.connect()
 #     pending_auth[uid] = {"client": client, "step": "phone"}
 #     await update.message.reply_text(
-#         "أهلاً بك. أرسل رقم هاتفك مع رمز الدولة (مثال: +9677XXXXXXXX)."
+#         "👋 أهلاً بك!\nأرسل رقم هاتفك مع رمز الدولة (مثال: +9677XXXXXXXX)."
 #     )
 
-# async def logout_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+# async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+#     await update.message.reply_text("القائمة الرئيسية:", reply_markup=main_menu_kb())
+
+
+# async def auth_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 #     uid = str(update.effective_user.id)
+#     state = pending_auth[uid]
+#     client = state["client"]
+#     text = (update.message.text or "").strip()
+#     clean = "".join(text.split()) if state["step"] in ("phone", "code") else text
+#     try:
+#         if state["step"] == "phone":
+#             sent = await client.send_code_request(clean)
+#             state.update(phone=clean, phone_code_hash=sent.phone_code_hash, step="code")
+#             await update.message.reply_text("📩 أرسل كود التحقق:")
+#         elif state["step"] == "code":
+#             try:
+#                 await client.sign_in(
+#                     phone=state["phone"],
+#                     code=clean,
+#                     phone_code_hash=state["phone_code_hash"],
+#                 )
+#             except SessionPasswordNeededError:
+#                 state["step"] = "2fa"
+#                 await update.message.reply_text("🔐 أرسل كلمة مرور 2FA:")
+#                 return
+#             sessions = load_json(SESSIONS_FILE)
+#             sessions[uid] = client.session.save()
+#             save_json(SESSIONS_FILE, sessions)
+#             await client.disconnect()
+#             pending_auth.pop(uid, None)
+#             await update.message.reply_text("✅ تم الربط! اختر:", reply_markup=main_menu_kb())
+#         elif state["step"] == "2fa":
+#             await client.sign_in(password=text)
+#             sessions = load_json(SESSIONS_FILE)
+#             sessions[uid] = client.session.save()
+#             save_json(SESSIONS_FILE, sessions)
+#             await client.disconnect()
+#             pending_auth.pop(uid, None)
+#             await update.message.reply_text("✅ تم التحقق! اختر:", reply_markup=main_menu_kb())
+#     except PhoneCodeInvalidError:
+#         await update.message.reply_text("❌ الكود غير صحيح. أعد الإرسال.")
+#     except PhoneCodeExpiredError:
+#         state["step"] = "phone"
+#         await update.message.reply_text("⌛ انتهت صلاحية الكود. أرسل الرقم مجدداً.")
+#     except PhoneNumberInvalidError:
+#         await update.message.reply_text("❌ رقم الهاتف غير صحيح.")
+#     except FloodWaitError as e:
+#         await update.message.reply_text(f"⏳ انتظر {e.seconds} ثانية.")
+#     except Exception as e:
+#         await update.message.reply_text(f"خطأ: {e}")
+
+
+# async def fetch_dialogs(uid):
 #     sessions = load_json(SESSIONS_FILE)
-#     if uid in sessions:
-#         del sessions[uid]
-#         save_json(SESSIONS_FILE, sessions)
-#     pending_auth.pop(uid, None)
-#     await update.message.reply_text("تم حذف الجلسة. أرسل /start لإعادة الربط.")
+#     if uid not in sessions:
+#         return []
+#     client = TelegramClient(StringSession(sessions[uid]), API_ID, API_HASH)
+#     await client.connect()
+#     dialogs = []
+#     try:
+#         async for d in client.iter_dialogs(limit=200):
+#             ent = d.entity
+#             if isinstance(ent, Channel):
+#                 icon = "📢" if getattr(ent, "broadcast", False) else "👥"
+#             elif isinstance(ent, Chat):
+#                 icon = "👥"
+#             elif isinstance(ent, User):
+#                 icon = "👤"
+#             else:
+#                 icon = "💬"
+#             dialogs.append({
+#                 "id": d.id,
+#                 "title": d.name or str(d.id),
+#                 "icon": icon,
+#             })
+#     except Exception as e:
+#         print("fetch_dialogs error:", e, flush=True)
+#     await client.disconnect()
+#     return dialogs
 
-# async def newtask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-#     uid = str(update.effective_user.id)
-#     if uid not in load_json(SESSIONS_FILE):
-#         await update.message.reply_text("سجّل حسابك أولاً عبر /start.")
-#         return
-#     pending_tasks[uid] = {"step": "targets", "draft": {"active": True}}
-#     await update.message.reply_text(
-#         "1/5 أرسل الأهداف مفصولة بفاصلة (مثال: @channel, -1001234567890, @user):"
-#     )
 
-# async def tasks_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+# async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 #     uid = str(update.effective_user.id)
-#     tasks = load_json(TASKS_FILE).get(uid, [])
-#     if not tasks:
-#         await update.message.reply_text("لا توجد مهام. استخدم /newtask.")
-#         return
-#     lines = [
-#         f"{i+1}. [{'مفعّلة' if t.get('active') else 'متوقفة'}] كل {t['interval_seconds']}ث | "
-#         f"من: {t.get('start_at') or 'الآن'} | إلى: {t.get('end_at') or 'مفتوح'}\n"
-#         f"   الأهداف: {', '.join(map(str, t['targets']))}"
-#         for i, t in enumerate(tasks)
-#     ]
-#     await update.message.reply_text("\n\n".join(lines))
+#     state = pending_tasks[uid]
+#     text = (update.message.text or "").strip()
 
-# async def stop_task_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-#     uid = str(update.effective_user.id)
-#     all_tasks = load_json(TASKS_FILE)
-#     tasks = all_tasks.get(uid, [])
-#     if not tasks:
-#         await update.message.reply_text("لا توجد مهام لإيقافها.")
-#         return
-#     if context.args and context.args[0].isdigit():
-#         idx = int(context.args[0]) - 1
-#         if 0 <= idx < len(tasks):
-#             tasks[idx]["active"] = False
-#             save_json(TASKS_FILE, all_tasks)
-#             await update.message.reply_text(f"تم إيقاف المهمة {idx+1}.")
+#     if state["step"] == "message":
+#         state["draft"]["message"] = text
+#         state["step"] = "interval"
+#         await update.message.reply_text("⏱ اختر الفاصل الزمني:", reply_markup=interval_kb())
+#     elif state["step"] == "iv_custom":
+#         try:
+#             s = text.lower()
+#             if s.endswith("s"):
+#                 sec = int(s[:-1])
+#             elif s.endswith("m"):
+#                 sec = int(s[:-1]) * 60
+#             elif s.endswith("h"):
+#                 sec = int(s[:-1]) * 3600
+#             else:
+#                 sec = int(s) * 60
+#             sec = max(10, sec)
+#         except ValueError:
+#             await update.message.reply_text("❌ مثال: 90s أو 2m أو 1h")
 #             return
-#     for t in tasks:
-#         t["active"] = False
-#     save_json(TASKS_FILE, all_tasks)
-#     await update.message.reply_text("تم إيقاف جميع المهام.")
+#         state["draft"]["interval_seconds"] = sec
+#         state["step"] = "start_at"
+#         await update.message.reply_text("▶️ وقت البدء:", reply_markup=when_kb("start"))
+#     elif state["step"] == "start_custom":
+#         try:
+#             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
+#         except ValueError:
+#             await update.message.reply_text("❌ الصيغة: YYYY-MM-DD HH:MM")
+#             return
+#         state["draft"]["start_at"] = dt
+#         state["step"] = "end_at"
+#         await update.message.reply_text("⏹ وقت النهاية:", reply_markup=when_kb("end"))
+#     elif state["step"] == "end_custom":
+#         try:
+#             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
+#         except ValueError:
+#             await update.message.reply_text("❌ الصيغة: YYYY-MM-DD HH:MM")
+#             return
+#         state["draft"]["end_at"] = dt
+#         state["step"] = "confirm"
+#         await update.message.reply_text("✅ تأكيد المهمة؟", reply_markup=confirm_kb())
+
+
+# async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+#     q = update.callback_query
+#     await q.answer()
+#     uid = str(q.from_user.id)
+#     data = q.data
+
+#     if data == "menu_main":
+#         pending_tasks.pop(uid, None)
+#         await q.edit_message_text("القائمة الرئيسية:", reply_markup=main_menu_kb())
+#         return
+
+#     if data == "menu_logout":
+#         sessions = load_json(SESSIONS_FILE)
+#         sessions.pop(uid, None)
+#         save_json(SESSIONS_FILE, sessions)
+#         pending_auth.pop(uid, None)
+#         pending_tasks.pop(uid, None)
+#         old_client = worker_clients.pop(uid, None)
+#         if old_client:
+#             try:
+#                 await old_client.disconnect()
+#             except Exception:
+#                 pass
+#         await q.edit_message_text("🚪 تم حذف الجلسة. أرسل /start للربط.")
+#         return
+
+#     if data == "menu_newtask":
+#         if uid not in load_json(SESSIONS_FILE):
+#             await q.edit_message_text("❗ سجّل أولاً عبر /start")
+#             return
+#         await q.edit_message_text("⏳ جاري جلب محادثاتك...")
+#         dialogs = await fetch_dialogs(uid)
+#         if not dialogs:
+#             await q.edit_message_text("⚠️ لا توجد محادثات.", reply_markup=main_menu_kb())
+#             return
+#         pending_tasks[uid] = {
+#             "step": "targets",
+#             "draft": {"active": True},
+#             "dialogs": dialogs,
+#             "selected": set(),
+#             "page": 0,
+#         }
+#         await q.edit_message_text(
+#             "1️⃣ اختر الأهداف (يمكن اختيار أكثر من هدف):",
+#             reply_markup=targets_kb(dialogs, pending_tasks[uid]["selected"], 0),
+#         )
+#         return
+
+#     if data.startswith("tg_toggle_"):
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         idx = int(data.split("_")[-1])
+#         st["selected"].symmetric_difference_update({idx})
+#         await q.edit_message_reply_markup(
+#             reply_markup=targets_kb(st["dialogs"], st["selected"], st["page"])
+#         )
+#         return
+
+#     if data.startswith("tg_page_"):
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["page"] = int(data.split("_")[-1])
+#         await q.edit_message_reply_markup(
+#             reply_markup=targets_kb(st["dialogs"], st["selected"], st["page"])
+#         )
+#         return
+
+#     if data == "tg_done":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         if not st["selected"]:
+#             await q.answer("اختر هدفاً واحداً على الأقل!", show_alert=True)
+#             return
+#         targets = [st["dialogs"][i]["id"] for i in sorted(st["selected"])]
+#         st["draft"]["targets"] = targets
+#         st["step"] = "message"
+#         await q.edit_message_text("2️⃣ أرسل نص الرسالة:")
+#         return
+
+#     if data.startswith("iv_"):
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         val = data[3:]
+#         if val == "custom":
+#             st["step"] = "iv_custom"
+#             await q.edit_message_text("✏️ أرسل الفاصل (مثال: 90s, 2m, 1h):")
+#             return
+#         mapping = {
+#             "10s": 10,
+#             "30s": 30,
+#             "1m": 60,
+#             "5m": 300,
+#             "15m": 900,
+#             "30m": 1800,
+#             "1h": 3600,
+#         }
+#         st["draft"]["interval_seconds"] = mapping[val]
+#         st["step"] = "start_at"
+#         await q.edit_message_text("▶️ وقت البدء:", reply_markup=when_kb("start"))
+#         return
+
+#     if data == "start_now":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["draft"]["start_at"] = None
+#         st["step"] = "end_at"
+#         await q.edit_message_text("⏹ وقت النهاية:", reply_markup=when_kb("end"))
+#         return
+
+#     if data == "start_custom":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["step"] = "start_custom"
+#         await q.edit_message_text("✏️ أرسل التاريخ (YYYY-MM-DD HH:MM):")
+#         return
+
+#     if data == "end_now":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["draft"]["end_at"] = None
+#         st["step"] = "confirm"
+#         await q.edit_message_text("✅ تأكيد المهمة؟", reply_markup=confirm_kb())
+#         return
+
+#     if data == "end_custom":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["step"] = "end_custom"
+#         await q.edit_message_text("✏️ أرسل التاريخ (YYYY-MM-DD HH:MM):")
+#         return
+
+#     if data == "task_save":
+#         st = pending_tasks.get(uid)
+#         if not st:
+#             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+#             return
+#         st["draft"]["last_run"] = 0
+#         all_tasks = load_json(TASKS_FILE)
+#         all_tasks.setdefault(uid, []).append(st["draft"])
+#         save_json(TASKS_FILE, all_tasks)
+#         pending_tasks.pop(uid, None)
+#         await q.edit_message_text("✅ تم حفظ المهمة وتفعيلها.", reply_markup=main_menu_kb())
+#         return
+
+#     if data == "menu_tasks":
+#         tasks = load_json(TASKS_FILE).get(uid, [])
+#         if not tasks:
+#             await q.edit_message_text("📭 لا توجد مهام.", reply_markup=main_menu_kb())
+#             return
+#         rows = []
+#         for i, t in enumerate(tasks):
+#             st = "🟢" if t.get("active") else "🔴"
+#             rows.append([
+#                 InlineKeyboardButton(
+#                     f"{st} مهمة {i+1} | {t['interval_seconds']}ث | {len(t['targets'])} هدف",
+#                     callback_data=f"task_view_{i}",
+#                 )
+#             ])
+#         rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="menu_main")])
+#         await q.edit_message_text("📋 مهامك:", reply_markup=InlineKeyboardMarkup(rows))
+#         return
+
+#     if data.startswith("task_view_"):
+#         idx = int(data.split("_")[-1])
+#         tasks = load_json(TASKS_FILE).get(uid, [])
+#         if idx >= len(tasks):
+#             await q.edit_message_text("غير موجود.", reply_markup=main_menu_kb())
+#             return
+#         t = tasks[idx]
+#         text = (
+#             f"📌 مهمة {idx+1}\n"
+#             f"الحالة: {'🟢 مفعلة' if t.get('active') else '🔴 متوقفة'}\n"
+#             f"الفاصل: {t['interval_seconds']}ث\n"
+#             f"من: {t.get('start_at') or 'الآن'}\n"
+#             f"إلى: {t.get('end_at') or 'مفتوح'}\n"
+#             f"الأهداف: {len(t['targets'])}\n"
+#             f"النص: {t['message'][:80]}..."
+#         )
+#         await q.edit_message_text(text, reply_markup=task_actions_kb(idx, t.get("active")))
+#         return
+
+#     if data.startswith("task_toggle_"):
+#         idx = int(data.split("_")[-1])
+#         all_tasks = load_json(TASKS_FILE)
+#         tasks = all_tasks.get(uid, [])
+#         if idx >= len(tasks):
+#             await q.edit_message_text("غير موجود.", reply_markup=main_menu_kb())
+#             return
+#         tasks[idx]["active"] = not tasks[idx].get("active", False)
+#         save_json(TASKS_FILE, all_tasks)
+#         await q.edit_message_reply_markup(
+#             reply_markup=task_actions_kb(idx, tasks[idx]["active"])
+#         )
+#         return
+
+#     if data.startswith("task_del_"):
+#         idx = int(data.split("_")[-1])
+#         all_tasks = load_json(TASKS_FILE)
+#         tasks = all_tasks.get(uid, [])
+#         if idx < len(tasks):
+#             tasks.pop(idx)
+#             save_json(TASKS_FILE, all_tasks)
+#         await q.edit_message_text("🗑 تم الحذف.", reply_markup=main_menu_kb())
+#         return
+
 
 # async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 #     uid = str(update.effective_user.id)
-#     text = (update.message.text or "").strip()
-
 #     if uid in pending_auth:
-#         state = pending_auth[uid]
-#         client = state["client"]
-#         clean = "".join(text.split()) if state["step"] in ("phone", "code") else text
-#         try:
-#             if state["step"] == "phone":
-#                 sent = await client.send_code_request(clean)
-#                 state["phone"] = clean
-#                 state["phone_code_hash"] = sent.phone_code_hash
-#                 state["step"] = "code"
-#                 await update.message.reply_text("تم إرسال الكود. أرسل كود التحقق الآن.")
-#             elif state["step"] == "code":
-#                 try:
-#                     await client.sign_in(
-#                         phone=state["phone"],
-#                         code=clean,
-#                         phone_code_hash=state["phone_code_hash"],
-#                     )
-#                 except SessionPasswordNeededError:
-#                     state["step"] = "2fa"
-#                     await update.message.reply_text("أرسل كلمة مرور التحقق بخطوتين (2FA).")
-#                     return
-#                 sessions = load_json(SESSIONS_FILE)
-#                 sessions[uid] = client.session.save()
-#                 save_json(SESSIONS_FILE, sessions)
-#                 await client.disconnect()
-#                 del pending_auth[uid]
-#                 await update.message.reply_text("تم ربط حسابك وحفظ الجلسة.")
-#             elif state["step"] == "2fa":
-#                 await client.sign_in(password=text)
-#                 sessions = load_json(SESSIONS_FILE)
-#                 sessions[uid] = client.session.save()
-#                 save_json(SESSIONS_FILE, sessions)
-#                 await client.disconnect()
-#                 del pending_auth[uid]
-#                 await update.message.reply_text("تم التحقق وربط حسابك.")
-#         except PhoneCodeInvalidError:
-#             await update.message.reply_text("الكود غير صحيح. أعد إرساله.")
-#         except PhoneCodeExpiredError:
-#             state["step"] = "phone"
-#             await update.message.reply_text("انتهت صلاحية الكود. أرسل الرقم مجدداً.")
-#         except PhoneNumberInvalidError:
-#             await update.message.reply_text("رقم الهاتف غير صحيح.")
-#         except FloodWaitError as e:
-#             await update.message.reply_text(f"انتظر {e.seconds} ثانية ثم أعد المحاولة.")
-#         except Exception as e:
-#             await update.message.reply_text(f"خطأ: {e}")
-#         return
-
+#         return await auth_text(update, context)
 #     if uid in pending_tasks:
-#         state = pending_tasks[uid]
-#         draft = state["draft"]
-#         step = state["step"]
-#         if step == "targets":
-#             targets = parse_targets(text)
-#             if not targets:
-#                 await update.message.reply_text("أدخل هدفاً واحداً على الأقل.")
-#                 return
-#             draft["targets"] = targets
-#             state["step"] = "message"
-#             await update.message.reply_text("2/5 أرسل نص الرسالة:")
-#         elif step == "message":
-#             draft["message"] = text
-#             state["step"] = "interval"
-#             await update.message.reply_text("3/5 الفاصل الزمني (مثال: 1m، 2m، 1h):")
-#         elif step == "interval":
-#             try:
-#                 draft["interval_seconds"] = parse_interval(text)
-#             except ValueError:
-#                 await update.message.reply_text("قيمة غير صحيحة. مثال: 1m أو 1h.")
-#                 return
-#             state["step"] = "start_at"
-#             await update.message.reply_text("4/5 وقت البدء: اكتب الآن أو YYYY-MM-DD HH:MM")
-#         elif step == "start_at":
-#             draft["start_at"] = None if text in ("الآن", "now", "-") else datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
-#             state["step"] = "end_at"
-#             await update.message.reply_text("5/5 وقت النهاية: اكتب مفتوح أو YYYY-MM-DD HH:MM")
-#         elif step == "end_at":
-#             draft["end_at"] = None if text in ("مفتوح", "none", "-") else datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
-#             draft["last_run"] = 0
-#             all_tasks = load_json(TASKS_FILE)
-#             all_tasks.setdefault(uid, []).append(draft)
-#             save_json(TASKS_FILE, all_tasks)
-#             del pending_tasks[uid]
-#             await update.message.reply_text("تم حفظ المهمة وتفعيلها.")
+#         return await task_text(update, context)
+
 
 # async def sender_worker():
-#     clients = {}
 #     while True:
-#         now_ts = asyncio.get_event_loop().time()
-#         now_dt = datetime.now()
-#         sessions = load_json(SESSIONS_FILE)
-#         all_tasks = load_json(TASKS_FILE)
-#         changed = False
+#         try:
+#             now_ts = asyncio.get_event_loop().time()
+#             now_dt = datetime.now()
+#             sessions = load_json(SESSIONS_FILE)
+#             all_tasks = load_json(TASKS_FILE)
+#             changed = False
 
-#         for uid, tasks in all_tasks.items():
-#             session_str = sessions.get(uid)
-#             if not session_str:
-#                 continue
-#             for task in tasks:
-#                 if not task.get("active"):
+#             for uid, tasks in all_tasks.items():
+#                 session_str = sessions.get(uid)
+#                 if not session_str:
 #                     continue
-#                 if task.get("start_at") and now_dt < datetime.strptime(task["start_at"], TIME_FMT):
-#                     continue
-#                 if task.get("end_at") and now_dt > datetime.strptime(task["end_at"], TIME_FMT):
-#                     task["active"] = False
+#                 for task in tasks:
+#                     if not task.get("active"):
+#                         continue
+#                     if task.get("start_at") and now_dt < datetime.strptime(task["start_at"], TIME_FMT):
+#                         continue
+#                     if task.get("end_at") and now_dt > datetime.strptime(task["end_at"], TIME_FMT):
+#                         task["active"] = False
+#                         changed = True
+#                         continue
+#                     if now_ts - task.get("last_run", 0) < task.get("interval_seconds", 3600):
+#                         continue
+#                     if uid not in worker_clients:
+#                         c = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+#                         await c.connect()
+#                         worker_clients[uid] = c
+#                     for target in task["targets"]:
+#                         try:
+#                             await worker_clients[uid].send_message(target, task["message"])
+#                             await asyncio.sleep(3)
+#                         except FloodWaitError as e:
+#                             await asyncio.sleep(e.seconds + 2)
+#                             break
+#                         except Exception as e:
+#                             print(f"[user={uid}] target={target} error: {e}", flush=True)
+#                     task["last_run"] = now_ts
 #                     changed = True
-#                     continue
-#                 if now_ts - task.get("last_run", 0) < task.get("interval_seconds", 3600):
-#                     continue
-#                 if uid not in clients:
-#                     c = TelegramClient(StringSession(session_str), API_ID, API_HASH)
-#                     await c.connect()
-#                     clients[uid] = c
-#                 for target in task["targets"]:
-#                     try:
-#                         await clients[uid].send_message(target, task["message"])
-#                         await asyncio.sleep(3)
-#                     except FloodWaitError as e:
-#                         await asyncio.sleep(e.seconds + 2)
-#                         break
-#                     except Exception as e:
-#                         print(f"[user={uid}] target={target} error: {e}", flush=True)
-#                 task["last_run"] = now_ts
-#                 changed = True
 
-#         if changed:
-#             save_json(TASKS_FILE, all_tasks)
+#             if changed:
+#                 save_json(TASKS_FILE, all_tasks)
+#         except Exception as e:
+#             print("worker error:", e, flush=True)
 #         await asyncio.sleep(10)
+
 
 # async def post_init(app: Application):
 #     app.create_task(sender_worker())
-#     print("Bot API controller + Sender worker running...", flush=True)
+#     print("Bot running...", flush=True)
+
 
 # def main():
 #     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
 #     app.add_handler(CommandHandler("start", start_cmd))
-#     app.add_handler(CommandHandler("logout", logout_cmd))
-#     app.add_handler(CommandHandler("newtask", newtask_cmd))
-#     app.add_handler(CommandHandler("tasks", tasks_cmd))
-#     app.add_handler(CommandHandler("stop_task", stop_task_cmd))
+#     app.add_handler(CommandHandler("menu", menu_cmd))
+#     app.add_handler(CallbackQueryHandler(on_callback))
 #     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
 #     app.run_polling(drop_pending_updates=True)
+
 
 # if __name__ == "__main__":
 #     main()
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 
@@ -306,23 +612,56 @@ SESSIONS_FILE = "user_sessions.json"
 TASKS_FILE = "user_tasks.json"
 TIME_FMT = "%Y-%m-%d %H:%M"
 
-pending_auth = {}   # {uid: {...}}
-pending_tasks = {}  # {uid: {"step": ..., "draft": {...}, "dialogs": [...]}}
-worker_clients = {} # {uid: TelegramClient}
+DURATION_PRESETS = {
+    "1h": 3600,
+    "5h": 5 * 3600,
+    "1d": 86400,
+    "1d5h": 86400 + 5 * 3600,
+    "1mo": 30 * 86400,
+    "1y": 365 * 86400,
+}
+
+pending_auth = {}    # {uid: {...}}
+pending_tasks = {}   # {uid: {"step": ..., "draft": {...}, "dialogs": [...]}}
+worker_clients = {}  # {uid: TelegramClient}
 
 
-def load_json(path):
+# ---------- Helpers ----------
+def load_json(path: str) -> dict:
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     return {}
 
 
-def save_json(path, data):
+def save_json(path: str, data: dict) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def add_preset_to_time(base_str: str | None, preset_key: str) -> str:
+    base_dt = datetime.strptime(base_str, TIME_FMT) if base_str else datetime.now()
+    seconds = DURATION_PRESETS[preset_key]
+    return (base_dt + timedelta(seconds=seconds)).strftime(TIME_FMT)
+
+
+def format_task_summary(draft: dict) -> str:
+    targets_count = len(draft.get("targets", []))
+    interval = draft.get("interval_seconds", 0)
+    start_at = draft.get("start_at") or "الآن"
+    end_at = draft.get("end_at") or "مفتوح"
+    msg_preview = (draft.get("message") or "")[:100]
+    return (
+        "📋 ملخص المهمة:\n"
+        f"• الأهداف: {targets_count}\n"
+        f"• الفاصل: كل {interval} ثانية\n"
+        f"• البدء: {start_at}\n"
+        f"• النهاية: {end_at}\n"
+        f"• النص: {msg_preview}"
+    )
+
+
+# ---------- UI Keyboards ----------
 def main_menu_kb():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ مهمة جديدة", callback_data="menu_newtask")],
@@ -382,15 +721,30 @@ def interval_kb():
     ])
 
 
-def when_kb(prefix):
-    first_label = "▶️ الآن" if prefix == "start" else "♾️ مفتوح"
-    return InlineKeyboardMarkup([
+def when_kb(prefix: str):
+    first_btn = (
+        InlineKeyboardButton("▶️ الآن", callback_data=f"{prefix}_now")
+        if prefix == "start"
+        else InlineKeyboardButton("♾️ مفتوح", callback_data=f"{prefix}_open")
+    )
+    rows = [
+        [first_btn, InlineKeyboardButton("✏️ مخصص", callback_data=f"{prefix}_custom")],
         [
-            InlineKeyboardButton(first_label, callback_data=f"{prefix}_now"),
-            InlineKeyboardButton("✏️ تاريخ مخصص", callback_data=f"{prefix}_custom"),
+            InlineKeyboardButton("+1 ساعة", callback_data=f"{prefix}_pre_1h"),
+            InlineKeyboardButton("+5 ساعات", callback_data=f"{prefix}_pre_5h"),
         ],
-        [InlineKeyboardButton("❌ إلغاء", callback_data="menu_main")],
-    ])
+        [
+            InlineKeyboardButton("+1 يوم", callback_data=f"{prefix}_pre_1d"),
+            InlineKeyboardButton("+1 يوم و5س", callback_data=f"{prefix}_pre_1d5h"),
+        ],
+    ]
+    if prefix == "end":
+        rows.append([
+            InlineKeyboardButton("+1 شهر", callback_data=f"{prefix}_pre_1mo"),
+            InlineKeyboardButton("+1 سنة", callback_data=f"{prefix}_pre_1y"),
+        ])
+    rows.append([InlineKeyboardButton("❌ إلغاء", callback_data="menu_main")])
+    return InlineKeyboardMarkup(rows)
 
 
 def confirm_kb():
@@ -402,7 +756,7 @@ def confirm_kb():
     ])
 
 
-def task_actions_kb(idx, active):
+def task_actions_kb(idx: int, active: bool):
     toggle = "⏸ إيقاف" if active else "▶️ تشغيل"
     return InlineKeyboardMarkup([
         [
@@ -413,6 +767,7 @@ def task_actions_kb(idx, active):
     ])
 
 
+# ---------- Commands ----------
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     sessions = load_json(SESSIONS_FILE)
@@ -435,6 +790,7 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("القائمة الرئيسية:", reply_markup=main_menu_kb())
 
 
+# ---------- Auth text router ----------
 async def auth_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     state = pending_auth[uid]
@@ -484,7 +840,8 @@ async def auth_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"خطأ: {e}")
 
 
-async def fetch_dialogs(uid):
+# ---------- Load dialogs ----------
+async def fetch_dialogs(uid: str) -> list:
     sessions = load_json(SESSIONS_FILE)
     if uid not in sessions:
         return []
@@ -513,6 +870,7 @@ async def fetch_dialogs(uid):
     return dialogs
 
 
+# ---------- Task draft text router ----------
 async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     state = pending_tasks[uid]
@@ -521,7 +879,9 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if state["step"] == "message":
         state["draft"]["message"] = text
         state["step"] = "interval"
-        await update.message.reply_text("⏱ اختر الفاصل الزمني:", reply_markup=interval_kb())
+        await update.message.reply_text(
+            "⏱ اختر الفاصل الزمني:", reply_markup=interval_kb()
+        )
     elif state["step"] == "iv_custom":
         try:
             s = text.lower()
@@ -539,7 +899,7 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         state["draft"]["interval_seconds"] = sec
         state["step"] = "start_at"
-        await update.message.reply_text("▶️ وقت البدء:", reply_markup=when_kb("start"))
+        await update.message.reply_text("▶️ اختر وقت البدء:", reply_markup=when_kb("start"))
     elif state["step"] == "start_custom":
         try:
             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
@@ -548,7 +908,10 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         state["draft"]["start_at"] = dt
         state["step"] = "end_at"
-        await update.message.reply_text("⏹ وقت النهاية:", reply_markup=when_kb("end"))
+        await update.message.reply_text(
+            f"▶️ وقت البدء: {dt}\n⏹ اختر مدة أو وقت النهاية:",
+            reply_markup=when_kb("end"),
+        )
     elif state["step"] == "end_custom":
         try:
             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
@@ -557,15 +920,20 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         state["draft"]["end_at"] = dt
         state["step"] = "confirm"
-        await update.message.reply_text("✅ تأكيد المهمة؟", reply_markup=confirm_kb())
+        await update.message.reply_text(
+            f"{format_task_summary(state['draft'])}\n\n✅ تأكيد المهمة؟",
+            reply_markup=confirm_kb(),
+        )
 
 
+# ---------- Callback router ----------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     uid = str(q.from_user.id)
     data = q.data
 
+    # ---- main menu ----
     if data == "menu_main":
         pending_tasks.pop(uid, None)
         await q.edit_message_text("القائمة الرئيسية:", reply_markup=main_menu_kb())
@@ -586,6 +954,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("🚪 تم حذف الجلسة. أرسل /start للربط.")
         return
 
+    # ---- new task ----
     if data == "menu_newtask":
         if uid not in load_json(SESSIONS_FILE):
             await q.edit_message_text("❗ سجّل أولاً عبر /start")
@@ -608,6 +977,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # ---- toggle target / pagination ----
     if data.startswith("tg_toggle_"):
         st = pending_tasks.get(uid)
         if not st:
@@ -645,6 +1015,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("2️⃣ أرسل نص الرسالة:")
         return
 
+    # ---- interval ----
     if data.startswith("iv_"):
         st = pending_tasks.get(uid)
         if not st:
@@ -666,17 +1037,50 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         }
         st["draft"]["interval_seconds"] = mapping[val]
         st["step"] = "start_at"
-        await q.edit_message_text("▶️ وقت البدء:", reply_markup=when_kb("start"))
+        await q.edit_message_text("▶️ اختر وقت البدء:", reply_markup=when_kb("start"))
         return
 
-    if data == "start_now":
+    # ---- start / end presets ----
+    if data in ("start_now", "end_open"):
         st = pending_tasks.get(uid)
         if not st:
             await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
             return
-        st["draft"]["start_at"] = None
-        st["step"] = "end_at"
-        await q.edit_message_text("⏹ وقت النهاية:", reply_markup=when_kb("end"))
+        if data == "start_now":
+            st["draft"]["start_at"] = None
+            st["step"] = "end_at"
+            await q.edit_message_text("⏹ اختر مدة أو وقت النهاية:", reply_markup=when_kb("end"))
+        else:
+            st["draft"]["end_at"] = None
+            st["step"] = "confirm"
+            await q.edit_message_text(
+                f"{format_task_summary(st['draft'])}\n\n✅ تأكيد المهمة؟",
+                reply_markup=confirm_kb(),
+            )
+        return
+
+    if data.startswith(("start_pre_", "end_pre_")):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix, _, preset_key = data.split("_", 2)
+        if prefix == "start":
+            computed = add_preset_to_time(None, preset_key)
+            st["draft"]["start_at"] = computed
+            st["step"] = "end_at"
+            await q.edit_message_text(
+                f"▶️ وقت البدء: {computed}\n⏹ اختر مدة أو وقت النهاية:",
+                reply_markup=when_kb("end"),
+            )
+        else:
+            computed = add_preset_to_time(st["draft"].get("start_at"), preset_key)
+            st["draft"]["end_at"] = computed
+            st["step"] = "confirm"
+            await q.edit_message_text(
+                f"{format_task_summary(st['draft'])}\n\n✅ تأكيد المهمة؟",
+                reply_markup=confirm_kb(),
+            )
         return
 
     if data == "start_custom":
@@ -688,16 +1092,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✏️ أرسل التاريخ (YYYY-MM-DD HH:MM):")
         return
 
-    if data == "end_now":
-        st = pending_tasks.get(uid)
-        if not st:
-            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
-            return
-        st["draft"]["end_at"] = None
-        st["step"] = "confirm"
-        await q.edit_message_text("✅ تأكيد المهمة؟", reply_markup=confirm_kb())
-        return
-
     if data == "end_custom":
         st = pending_tasks.get(uid)
         if not st:
@@ -707,6 +1101,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✏️ أرسل التاريخ (YYYY-MM-DD HH:MM):")
         return
 
+    # ---- save ----
     if data == "task_save":
         st = pending_tasks.get(uid)
         if not st:
@@ -720,6 +1115,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✅ تم حفظ المهمة وتفعيلها.", reply_markup=main_menu_kb())
         return
 
+    # ---- tasks list ----
     if data == "menu_tasks":
         tasks = load_json(TASKS_FILE).get(uid, [])
         if not tasks:
@@ -727,10 +1123,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         rows = []
         for i, t in enumerate(tasks):
-            st = "🟢" if t.get("active") else "🔴"
+            status_icon = "🟢" if t.get("active") else "🔴"
             rows.append([
                 InlineKeyboardButton(
-                    f"{st} مهمة {i+1} | {t['interval_seconds']}ث | {len(t['targets'])} هدف",
+                    f"{status_icon} مهمة {i+1} | {t['interval_seconds']}ث | {len(t['targets'])} هدف",
                     callback_data=f"task_view_{i}",
                 )
             ])
@@ -782,6 +1178,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
 
+# ---------- Unified text router ----------
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     if uid in pending_auth:
@@ -790,6 +1187,7 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await task_text(update, context)
 
 
+# ---------- Sender worker ----------
 async def sender_worker():
     while True:
         try:
@@ -853,4 +1251,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
