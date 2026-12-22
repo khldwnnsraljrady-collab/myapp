@@ -583,6 +583,7 @@ import asyncio
 from datetime import datetime, timedelta
 import json
 import os
+import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -639,10 +640,66 @@ def save_json(path: str, data: dict) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def empty_builder(prefix: str) -> dict:
+    return {
+        "prefix": prefix,  # "start" or "end"
+        "months": 0,
+        "days": 0,
+        "hours": 0,
+        "minutes": 0,
+    }
+
+
+def format_builder(b: dict) -> str:
+    return (
+        f"{b['months']} شهر | {b['days']} يوم | "
+        f"{b['hours']} ساعة | {b['minutes']} دقيقة"
+    )
+
+
+def apply_builder_to_time(base_str: str | None, b: dict) -> str:
+    base_dt = datetime.strptime(base_str, TIME_FMT) if base_str else datetime.now()
+    total_days = b.get("months", 0) * 30 + b.get("days", 0)
+    delta = timedelta(
+        days=total_days,
+        hours=b.get("hours", 0),
+        minutes=b.get("minutes", 0),
+    )
+    return (base_dt + delta).strftime(TIME_FMT)
+
+
 def add_preset_to_time(base_str: str | None, preset_key: str) -> str:
     base_dt = datetime.strptime(base_str, TIME_FMT) if base_str else datetime.now()
     seconds = DURATION_PRESETS[preset_key]
     return (base_dt + timedelta(seconds=seconds)).strftime(TIME_FMT)
+
+
+def parse_days_hours_minutes(text: str) -> tuple[int, int, int] | None:
+    """
+    يدعم صيغ مثل:
+    - "4 5" -> (4, 5, 0)
+    - "4d 5h" -> (4, 5, 0)
+    - "4 أيام 5 ساعات 30 دقيقة" -> (4, 5, 30)
+    """
+    t = text.strip().lower()
+    m_re = re.search(r"(\d+)\s*(?:mo|month|months|شهر|أشهر|اشهر)", t)
+    d_re = re.search(r"(\d+)\s*(?:d|day|days|يوم|أيام|ايام)", t)
+    h_re = re.search(r"(\d+)\s*(?:h|hr|hrs|hour|hours|ساعة|ساعات|س)", t)
+    min_re = re.search(r"(\d+)\s*(?:m|min|mins|minute|minutes|دقيقة|دقائق|د)", t)
+
+    if any([m_re, d_re, h_re, min_re]):
+        months = int(m_re.group(1)) if m_re else 0
+        days = int(d_re.group(1)) if d_re else 0
+        hours = int(h_re.group(1)) if h_re else 0
+        minutes = int(min_re.group(1)) if min_re else 0
+        return months * 30 + days, hours, minutes
+
+    parts = [p for p in re.split(r"[\s,،/+-]+", t) if p.isdigit()]
+    if len(parts) == 2:
+        return int(parts[0]), int(parts[1]), 0
+    if len(parts) == 3:
+        return int(parts[0]), int(parts[1]), int(parts[2])
+    return None
 
 
 def format_task_summary(draft: dict) -> str:
@@ -728,7 +785,7 @@ def when_kb(prefix: str):
         else InlineKeyboardButton("♾️ مفتوح", callback_data=f"{prefix}_open")
     )
     rows = [
-        [first_btn, InlineKeyboardButton("✏️ مخصص", callback_data=f"{prefix}_custom")],
+        [first_btn, InlineKeyboardButton("🧩 مُركّب مدة", callback_data=f"{prefix}_builder")],
         [
             InlineKeyboardButton("+1 ساعة", callback_data=f"{prefix}_pre_1h"),
             InlineKeyboardButton("+5 ساعات", callback_data=f"{prefix}_pre_5h"),
@@ -743,8 +800,32 @@ def when_kb(prefix: str):
             InlineKeyboardButton("+1 شهر", callback_data=f"{prefix}_pre_1mo"),
             InlineKeyboardButton("+1 سنة", callback_data=f"{prefix}_pre_1y"),
         ])
-    rows.append([InlineKeyboardButton("❌ إلغاء", callback_data="menu_main")])
+    rows.append([
+        InlineKeyboardButton("✏️ تاريخ ثابت", callback_data=f"{prefix}_custom"),
+        InlineKeyboardButton("❌ إلغاء", callback_data="menu_main"),
+    ])
     return InlineKeyboardMarkup(rows)
+
+
+def duration_builder_kb(prefix: str):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔢 أشهر", callback_data=f"db_set_{prefix}_months"),
+            InlineKeyboardButton("🔢 أيام", callback_data=f"db_set_{prefix}_days"),
+        ],
+        [
+            InlineKeyboardButton("🔢 ساعات", callback_data=f"db_set_{prefix}_hours"),
+            InlineKeyboardButton("🔢 دقائق", callback_data=f"db_set_{prefix}_minutes"),
+        ],
+        [
+            InlineKeyboardButton("🔀 أيام + ساعات", callback_data=f"db_combo_{prefix}"),
+            InlineKeyboardButton("🗑 تصفير", callback_data=f"db_reset_{prefix}"),
+        ],
+        [
+            InlineKeyboardButton("✅ تطبيق", callback_data=f"db_apply_{prefix}"),
+            InlineKeyboardButton("🔙 رجوع", callback_data=f"db_back_{prefix}"),
+        ],
+    ])
 
 
 def confirm_kb():
@@ -875,14 +956,14 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     state = pending_tasks[uid]
     text = (update.message.text or "").strip()
+    step = state["step"]
 
-    if state["step"] == "message":
+    if step == "message":
         state["draft"]["message"] = text
         state["step"] = "interval"
-        await update.message.reply_text(
-            "⏱ اختر الفاصل الزمني:", reply_markup=interval_kb()
-        )
-    elif state["step"] == "iv_custom":
+        await update.message.reply_text("⏱ اختر الفاصل الزمني:", reply_markup=interval_kb())
+
+    elif step == "iv_custom":
         try:
             s = text.lower()
             if s.endswith("s"):
@@ -900,7 +981,42 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         state["draft"]["interval_seconds"] = sec
         state["step"] = "start_at"
         await update.message.reply_text("▶️ اختر وقت البدء:", reply_markup=when_kb("start"))
-    elif state["step"] == "start_custom":
+
+    elif step.startswith("db_input_"):
+        # db_input_{prefix}_{field}
+        _, _, prefix, field = step.split("_", 3)
+        if not text.isdigit():
+            await update.message.reply_text("❌ أرسل رقماً صحيحاً فقط (مثال: 5).")
+            return
+        val = int(text)
+        b = state.setdefault("dur_builder", empty_builder(prefix))
+        b[field] = val
+        state["step"] = f"db_builder_{prefix}"
+        await update.message.reply_text(
+            f"🧩 مُركّب المدة ({prefix}):\n{format_builder(b)}",
+            reply_markup=duration_builder_kb(prefix),
+        )
+
+    elif step.startswith("db_combo_input_"):
+        prefix = step.split("_")[-1]
+        parsed = parse_days_hours_minutes(text)
+        if not parsed:
+            await update.message.reply_text(
+                "❌ مثال صحيح: 4 5 (يعني 4 أيام و5 ساعات) أو 4d 5h 30m"
+            )
+            return
+        days, hours, minutes = parsed
+        b = state.setdefault("dur_builder", empty_builder(prefix))
+        b["days"] = days
+        b["hours"] = hours
+        b["minutes"] = minutes
+        state["step"] = f"db_builder_{prefix}"
+        await update.message.reply_text(
+            f"🧩 مُركّب المدة ({prefix}):\n{format_builder(b)}",
+            reply_markup=duration_builder_kb(prefix),
+        )
+
+    elif step == "start_custom":
         try:
             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
         except ValueError:
@@ -912,7 +1028,8 @@ async def task_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"▶️ وقت البدء: {dt}\n⏹ اختر مدة أو وقت النهاية:",
             reply_markup=when_kb("end"),
         )
-    elif state["step"] == "end_custom":
+
+    elif step == "end_custom":
         try:
             dt = datetime.strptime(text, TIME_FMT).strftime(TIME_FMT)
         except ValueError:
@@ -933,7 +1050,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(q.from_user.id)
     data = q.data
 
-    # ---- main menu ----
     if data == "menu_main":
         pending_tasks.pop(uid, None)
         await q.edit_message_text("القائمة الرئيسية:", reply_markup=main_menu_kb())
@@ -954,7 +1070,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("🚪 تم حذف الجلسة. أرسل /start للربط.")
         return
 
-    # ---- new task ----
     if data == "menu_newtask":
         if uid not in load_json(SESSIONS_FILE):
             await q.edit_message_text("❗ سجّل أولاً عبر /start")
@@ -977,7 +1092,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ---- toggle target / pagination ----
     if data.startswith("tg_toggle_"):
         st = pending_tasks.get(uid)
         if not st:
@@ -1009,13 +1123,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not st["selected"]:
             await q.answer("اختر هدفاً واحداً على الأقل!", show_alert=True)
             return
-        targets = [st["dialogs"][i]["id"] for i in sorted(st["selected"])]
-        st["draft"]["targets"] = targets
+        st["draft"]["targets"] = [st["dialogs"][i]["id"] for i in sorted(st["selected"])]
         st["step"] = "message"
         await q.edit_message_text("2️⃣ أرسل نص الرسالة:")
         return
 
-    # ---- interval ----
     if data.startswith("iv_"):
         st = pending_tasks.get(uid)
         if not st:
@@ -1027,20 +1139,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text("✏️ أرسل الفاصل (مثال: 90s, 2m, 1h):")
             return
         mapping = {
-            "10s": 10,
-            "30s": 30,
-            "1m": 60,
-            "5m": 300,
-            "15m": 900,
-            "30m": 1800,
-            "1h": 3600,
+            "10s": 10, "30s": 30, "1m": 60, "5m": 300,
+            "15m": 900, "30m": 1800, "1h": 3600,
         }
         st["draft"]["interval_seconds"] = mapping[val]
         st["step"] = "start_at"
         await q.edit_message_text("▶️ اختر وقت البدء:", reply_markup=when_kb("start"))
         return
 
-    # ---- start / end presets ----
+    # ---- start / end presets & builder ----
     if data in ("start_now", "end_open"):
         st = pending_tasks.get(uid)
         if not st:
@@ -1083,6 +1190,101 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
+    if data.endswith("_builder"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix = data.split("_")[0]
+        b = empty_builder(prefix)
+        st["dur_builder"] = b
+        st["step"] = f"db_builder_{prefix}"
+        await q.edit_message_text(
+            f"🧩 مُركّب المدة ({prefix}):\n{format_builder(b)}",
+            reply_markup=duration_builder_kb(prefix),
+        )
+        return
+
+    if data.startswith("db_set_"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        _, _, prefix, field = data.split("_", 3)
+        labels = {
+            "months": "عدد الأشهر (مثال: 5)",
+            "days": "عدد الأيام (مثال: 5)",
+            "hours": "عدد الساعات (مثال: 5)",
+            "minutes": "عدد الدقائق (مثال: 30)",
+        }
+        st["step"] = f"db_input_{prefix}_{field}"
+        await q.edit_message_text(f"🔢 أرسل {labels[field]}:")
+        return
+
+    if data.startswith("db_combo_"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix = data.split("_")[-1]
+        st["step"] = f"db_combo_input_{prefix}"
+        await q.edit_message_text(
+            "🔀 أرسل الأيام والساعات معاً (مثال: 4 5 لـ 4 أيام و5 ساعات، أو 4d 5h 30m):"
+        )
+        return
+
+    if data.startswith("db_reset_"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix = data.split("_")[-1]
+        b = empty_builder(prefix)
+        st["dur_builder"] = b
+        await q.edit_message_text(
+            f"🧩 مُركّب المدة ({prefix}):\n{format_builder(b)}",
+            reply_markup=duration_builder_kb(prefix),
+        )
+        return
+
+    if data.startswith("db_back_"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix = data.split("_")[-1]
+        st["step"] = "start_at" if prefix == "start" else "end_at"
+        await q.edit_message_text(
+            "▶️ اختر وقت البدء:" if prefix == "start" else "⏹ اختر مدة أو وقت النهاية:",
+            reply_markup=when_kb(prefix),
+        )
+        return
+
+    if data.startswith("db_apply_"):
+        st = pending_tasks.get(uid)
+        if not st:
+            await q.edit_message_text("انتهت الجلسة المؤقتة.", reply_markup=main_menu_kb())
+            return
+        prefix = data.split("_")[-1]
+        b = st.get("dur_builder") or empty_builder(prefix)
+        if prefix == "start":
+            computed = apply_builder_to_time(None, b)
+            st["draft"]["start_at"] = computed
+            st["step"] = "end_at"
+            await q.edit_message_text(
+                f"▶️ وقت البدء: {computed}\n⏹ اختر مدة أو وقت النهاية:",
+                reply_markup=when_kb("end"),
+            )
+        else:
+            computed = apply_builder_to_time(st["draft"].get("start_at"), b)
+            st["draft"]["end_at"] = computed
+            st["step"] = "confirm"
+            await q.edit_message_text(
+                f"{format_task_summary(st['draft'])}\n\n✅ تأكيد المهمة؟",
+                reply_markup=confirm_kb(),
+            )
+        return
+
     if data == "start_custom":
         st = pending_tasks.get(uid)
         if not st:
@@ -1101,7 +1303,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✏️ أرسل التاريخ (YYYY-MM-DD HH:MM):")
         return
 
-    # ---- save ----
     if data == "task_save":
         st = pending_tasks.get(uid)
         if not st:
@@ -1115,7 +1316,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✅ تم حفظ المهمة وتفعيلها.", reply_markup=main_menu_kb())
         return
 
-    # ---- tasks list ----
     if data == "menu_tasks":
         tasks = load_json(TASKS_FILE).get(uid, [])
         if not tasks:
